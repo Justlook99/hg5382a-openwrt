@@ -72,16 +72,31 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          # 固定 packages feed 到 rust 完整版（immortalwrt 于 2025-12-20 删除 lang/rust，
-          # PON 的 Rust 包依赖旧路径 rust-package.mk，回退到 54a8cd9fc 保住工具链）。
-          # 注意：feeds update 是浅克隆，直接 fetch 裸 SHA 会失败；需先拉 master 分支
-          # 近期历史（--depth=500 足够覆盖到该 commit），再 checkout。
-          cd feeds/packages
-          git fetch --depth=500 origin master
-          git checkout 54a8cd9fc
-          cd ../..
-          # 回退后重新 install，让 rust 包源生效
+          # immortalwrt/packages 于 2025-12-23 (commit 3a9f8b5d "rust: remove the Rust toolchain")
+          # 删除了 lang/rust，而 PON 的 Rust 包(airoha-ponctl/pond)依赖旧路径 rust-package.mk。
+          # 旧方案是回退整个 feed 到 54a8cd9fc，但该 commit 距 master HEAD 已 880+ 提交，
+          # 浅克隆 fetch --depth=500 够不到，回退静默失效 → ponctl 编译失败。
+          # 新方案：保持 feed 在最新，仅从 54a8cd9fc 的 tarball 精确补回 lang/rust 目录。
+          RUST_SHA=54a8cd9fc5496dc330ee8c080c486e6cb498d229
+          echo "=== 补回 rust 工具链目录 (commit ${RUST_SHA:0:9}) ==="
+          # 用 codeload 直连下载 commit tarball（github.com/archive 重定向不稳定），带 gzip 校验
+          # 递增退避重试，避免 GitHub 限流时快速重试陷入循环
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            curl -sL -o /tmp/rust_pkg.tar.gz "https://codeload.github.com/immortalwrt/packages/tar.gz/${RUST_SHA}"
+            if gzip -t /tmp/rust_pkg.tar.gz 2>/dev/null; then ok=1; break; fi
+            echo "下载/校验失败，重试 $attempt"; sleep $((attempt * 10))
+          done
+          [ "$ok" = "1" ] || { echo "ERROR: rust tarball 下载失败"; exit 1; }
+          # tarball 顶层目录为 packages-<完整SHA>
+          tar xzf /tmp/rust_pkg.tar.gz -C /tmp "packages-${RUST_SHA}/lang/rust"
+          rm -rf feeds/packages/lang/rust
+          mv "/tmp/packages-${RUST_SHA}/lang/rust" feeds/packages/lang/rust
+          echo "=== 校验 rust-package.mk ==="
+          test -f feeds/packages/lang/rust/rust-package.mk || { echo "ERROR: rust-package.mk 缺失"; exit 1; }
+          # 重新 install，让 rust 包源生效
           ./scripts/feeds install -a
+          echo "rust 补回完成: $(ls feeds/packages/lang/rust/)"
 
       - name: Configure
         run: |
