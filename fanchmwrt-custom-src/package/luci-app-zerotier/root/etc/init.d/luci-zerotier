@@ -1,0 +1,70 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+
+PROG=/etc/init.d/zerotier
+
+start() {
+	local enabled nat
+	config_load zerotier
+	config_get_bool enabled global enabled 0
+	config_get_bool nat global nat 0
+
+	[ "$enabled" -eq 0 ] && return 0
+	[ "$nat" -eq 0 ] && return 0
+
+	# Wait for zt interfaces
+	local tries=0
+	while [ -z "$(ifconfig 2>/dev/null | grep '^zt')" ] && [ $tries -lt 10 ]; do
+		sleep 1
+		tries=$((tries+1))
+	done
+
+	local zt_devs FW ip_segment
+	zt_devs="$(ifconfig 2>/dev/null | grep '^zt' | awk '{print $1}')"
+	[ -z "$zt_devs" ] && return 0
+
+	[ -x "$(command -v nft)" ] && FW="fw4" || FW="fw3"
+	for i in $zt_devs; do
+		ip_segment="$(ip route 2>/dev/null | grep "dev $i proto kernel" | awk '{print $1}')"
+		if [ "$FW" = "fw4" ]; then
+			nft list chain inet fw4 forward 2>/dev/null | grep -q "$i" || {
+				nft insert rule inet fw4 forward iifname "$i" accept
+				nft insert rule inet fw4 forward oifname "$i" accept
+				nft insert rule inet fw4 srcnat oifname "$i" counter masquerade
+				[ -n "$ip_segment" ] && nft insert rule inet fw4 srcnat ip saddr "$ip_segment" counter masquerade
+			}
+		else
+			iptables -C FORWARD -i "$i" -j ACCEPT 2>/dev/null || {
+				iptables -I FORWARD -i "$i" -j ACCEPT
+				iptables -I FORWARD -o "$i" -j ACCEPT
+				iptables -t nat -I POSTROUTING -o "$i" -j MASQUERADE
+				[ -n "$ip_segment" ] && iptables -t nat -I POSTROUTING -s "$ip_segment" -j MASQUERADE
+			}
+		fi
+		logger -t luci-zerotier "Added NAT rules for $i"
+	done
+}
+
+stop() {
+	local zt_devs FW ip_segment
+	zt_devs="$(ifconfig 2>/dev/null | grep '^zt' | awk '{print $1}')"
+	[ -z "$zt_devs" ] && return 0
+
+	[ -x "$(command -v nft)" ] && FW="fw4" || FW="fw3"
+	for i in $zt_devs; do
+		ip_segment="$(ip route 2>/dev/null | grep "dev $i proto kernel" | awk '{print $1}')"
+		if [ "$FW" = "fw4" ]; then
+			for c in forward srcnat; do
+				handles=$(nft -a list chain inet fw4 $c 2>/dev/null | grep "$i" | grep -o 'handle [0-9]*' | awk '{print $2}')
+				for h in $handles; do
+					nft delete rule inet fw4 $c handle $h 2>/dev/null
+				done
+			done
+		else
+			iptables -D FORWARD -i "$i" -j ACCEPT 2>/dev/null
+			iptables -D FORWARD -o "$i" -j ACCEPT 2>/dev/null
+			iptables -t nat -D POSTROUTING -o "$i" -j MASQUERADE 2>/dev/null
+		fi
+	done
+}
