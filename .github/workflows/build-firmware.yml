@@ -1,0 +1,177 @@
+name: Build HG5382A Firmware
+
+# 触发方式：
+#   1. 推送到 main 分支自动触发（push）—— 改任何定制代码/配置推上去即自动云编译
+#   2. GitHub 网页手动触发（workflow_dispatch）
+#   3. NAS git 钩子通过 repository_dispatch 触发（event_type: build-firmware，备用）
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'package/**'
+      - 'target/**'
+      - 'configs/**'
+      - 'feeds.conf.default'
+      - 'tools/**'
+      - '.github/workflows/build-firmware.yml'
+  repository_dispatch:
+    types: [build-firmware]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag（如 v26.10.1）
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build an7581 (HG5382A)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Free build space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get clean
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: ponwrt-dl-an7581-${{ hashFiles('feeds.conf.default', 'configs/*.config') }}
+          restore-keys: |
+            ponwrt-dl-an7581-
+
+      - name: Install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          # 固定 packages feed 到 rust 完整版（immortalwrt 于 2025-12-20 删除 lang/rust，
+          # PON 的 Rust 包依赖旧路径 rust-package.mk，回退到 54a8cd9fc 保住工具链）。
+          # 注意：feeds update 是浅克隆，直接 fetch 裸 SHA 会失败；需先拉 master 分支
+          # 近期历史（--depth=500 足够覆盖到该 commit），再 checkout。
+          cd feeds/packages
+          git fetch --depth=500 origin master
+          git checkout 54a8cd9fc
+          cd ../..
+          # 回退后重新 install，让 rust 包源生效
+          ./scripts/feeds install -a
+
+      - name: Configure
+        run: |
+          # 使用固化的 HG5382A 定制配置（含去无线、OpenClash、ZeroTier、qosd、fwx 等）
+          cp configs/hg5382a.config .config
+          make defconfig
+
+      - name: Download sources
+        run: make download -j"$(nproc)"
+
+      - name: Build
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee /tmp/build-main.log
+
+      # 构建失败时：单独重编失败的包并抓取真实报错日志，上传为 artifact 便于排查。
+      # GitHub Actions 的 make 输出在并行编译下会冲掉具体报错，这一步保证下次失败能看到根因。
+      - name: Capture failure diagnostics
+        if: failure()
+        run: |
+          set +e
+          mkdir -p /tmp/diag
+          echo "=== 从主构建日志提取失败包名 ===" > /tmp/diag/failed-packages.txt
+          # 主日志里形如 "ERROR: package/xxx failed to build." 的行
+          grep -rhoE "ERROR: [^ ]+ failed to build" /tmp/build-main.log 2>/dev/null | awk '{print $2}' | sort -u >> /tmp/diag/failed-packages.txt || true
+          echo "=== 逐个重编失败包(-j1 V=s 抓详细报错) ==="
+          while read -r pkg; do
+            [ -z "$pkg" ] && continue
+            echo "---- $pkg ----" >> /tmp/diag/detail.log
+            make package/$pkg/compile V=s -j1 >> /tmp/diag/detail.log 2>&1
+          done < /tmp/diag/failed-packages.txt
+          ls -la /tmp/diag/
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-diagnostics
+          path: /tmp/diag/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Pack firmware
+        run: |
+          mkdir release
+          cp bin/targets/airoha/an7581/*fiberhome_hg5382a*.itb release/ || true
+          cd release
+          sha256sum *.itb > sha256sums
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hg5382a-firmware
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Create Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: hg5382a-firmware
+          path: release
+
+      - name: Determine tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            # push / repository_dispatch / 手动未填 tag：用 时间戳+短SHA 生成唯一 tag
+            echo "tag=auto-$(date +%Y%m%d-%H%M%S)-$(echo "$GITHUB_SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            release/*.itb \
+            release/sha256sums \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "HG5382A Firmware $RELEASE_TAG" \
+            --generate-notes

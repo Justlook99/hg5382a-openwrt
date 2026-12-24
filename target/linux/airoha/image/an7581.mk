@@ -166,7 +166,8 @@ define Device/fiberhome_hg5382a
   # The external 2.5G copper port uses MaxLinear GPY211.
   DEVICE_PACKAGES := kmod-gpio-button-hotplug kmod-leds-gpio kmod-phy-maxlinear \
     kmod-airoha-paged-bosa kmod-airoha-xpon airoha-ponctl airoha-pond \
-    fitblk nand-utils ubi-utils
+    fitblk nand-utils ubi-utils kmod-fwx fwxd libfwx_common kmod-fwx-urlfilter \
+    qosd urlfilterd luci-i18n-zerotier-zh-cn luci-theme-fanchmwrt
 endef
 TARGET_DEVICES += fiberhome_hg5382a
 
