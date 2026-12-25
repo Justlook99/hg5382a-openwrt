@@ -116,6 +116,31 @@ jobs:
       - name: Download sources
         run: make download -j"$(nproc)"
 
+      # rust host 工具链是 ponctl/pon-daemons 的构建依赖，但 rust 源码包（rustc-1.96.1-src.tar.xz，230MB）
+      # 从 static.rust-lang.org 下载极慢（本地复现：几百 KB/s，900 秒下不完），云端 GitHub Actions
+      # 访问该域名可能更慢或被限流，导致 rust host 编译在 Build 步骤内静默卡死近 3 小时后失败（run #5）。
+      # 修复：在 Build 之前用 download.pl 预下载 rust 源码到 dl/，走 OpenWrt 官方 source 镜像
+      # （sources.openwrt.org，已验证可用且带 rustc 源码），download.pl 自带 hash 校验。
+      - name: Pre-download rust sources
+        run: |
+          set -e
+          mkdir -p dl
+          RUST_VERSION=1.96.1
+          RUST_HASH=77a6ff3003a4ad0cb00697b043c879e3e1a15d945b1a1f63818903bfc3fa8b98
+          echo "=== 预下载 rustc-${RUST_VERSION}-src.tar.xz（走 OpenWrt source 镜像） ==="
+          # download.pl 参数：<target dir> <filename> <hash> <url filename> [<mirror> ...]
+          # 镜像优先级：官方 source 镜像 -> rust-lang 静态站
+          ok=0
+          for attempt in 1 2 3; do
+            if ./scripts/download.pl dl "rustc-${RUST_VERSION}-src.tar.xz" "$RUST_HASH" "" \
+                "https://sources.openwrt.org/" "https://static.rust-lang.org/dist/"; then
+              ok=1; break
+            fi
+            echo "下载失败，重试 $attempt"; sleep $((attempt * 15))
+          done
+          [ "$ok" = "1" ] || { echo "ERROR: rust 源码预下载失败"; exit 1; }
+          ls -la dl/rustc-${RUST_VERSION}-src.tar.xz
+
       - name: Build
         run: |
           set -o pipefail
@@ -129,13 +154,24 @@ jobs:
           set +e
           mkdir -p /tmp/diag
           echo "=== 从主构建日志提取失败包名 ===" > /tmp/diag/failed-packages.txt
-          # 主日志里形如 "ERROR: package/xxx failed to build." 的行
-          grep -rhoE "ERROR: [^ ]+ failed to build" /tmp/build-main.log 2>/dev/null | awk '{print $2}' | sort -u >> /tmp/diag/failed-packages.txt || true
+          # 主日志里形如 "ERROR: package/xxx failed to build." 的行。
+          # 注意 host 包形如 "ERROR: package/feeds/packages/rust [host] failed to build."，
+          # 带 [host]/[target] 标记，$2 会拿到 "[host]" 导致重编目标错误（run #5 诊断产物为空）。
+          # 用 sed 提取 ERROR: 与 " failed to build" 之间的完整路径，并去掉 [host]/[target] 标记。
+          grep -rhoE "ERROR: .+ failed to build" /tmp/build-main.log 2>/dev/null \
+            | sed -E 's/^ERROR: //; s/ failed to build$//; s/ \[(host|target)\]$//' \
+            | sort -u >> /tmp/diag/failed-packages.txt || true
+          echo "=== 提取到的失败包名 ==="
+          cat /tmp/diag/failed-packages.txt
           echo "=== 逐个重编失败包(-j1 V=s 抓详细报错) ==="
           while read -r pkg; do
             [ -z "$pkg" ] && continue
             echo "---- $pkg ----" >> /tmp/diag/detail.log
-            make package/$pkg/compile V=s -j1 >> /tmp/diag/detail.log 2>&1
+            # host 包重编目标需带 /host/compile，普通包是 /compile
+            case "$pkg" in
+              */rust) make package/$pkg/host/compile V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
+              *)      make package/$pkg/compile  V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
+            esac
           done < /tmp/diag/failed-packages.txt
           ls -la /tmp/diag/
 
