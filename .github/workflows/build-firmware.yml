@@ -117,29 +117,53 @@ jobs:
         run: make download -j"$(nproc)"
 
       # rust host 工具链是 ponctl/pon-daemons 的构建依赖，但 rust 源码包（rustc-1.96.1-src.tar.xz，230MB）
-      # 从 static.rust-lang.org 下载极慢（本地复现：几百 KB/s，900 秒下不完），云端 GitHub Actions
-      # 访问该域名可能更慢或被限流，导致 rust host 编译在 Build 步骤内静默卡死近 3 小时后失败（run #5）。
-      # 修复：在 Build 之前用 download.pl 预下载 rust 源码到 dl/，走 OpenWrt 官方 source 镜像
-      # （sources.openwrt.org，已验证可用且带 rustc 源码），download.pl 自带 hash 校验。
+      # 下载在云上有两个坑，预下载步骤必须同时解决：
+      # 1) run #5：host 包源码下载在 host-compile 内部触发，make download 不覆盖；
+      #    从 static.rust-lang.org 直连极慢（几百 KB/s），编译静默卡死近 3 小时后失败。
+      # 2) run #6：download.pl 直接调用时 MKHASH 未初始化，哈希命令退化为裸 "sha256"
+      #    （Ubuntu 上不存在，报 "sh: 1: sha256: not found"），即使文件已完整下载
+      #    也报 "Could not generate file hash" 并把好文件当失败丢弃。
+      # 现方案：不用 download.pl，直接 curl（-C - 断点续传，对抗限速掐断）+ sha256sum 手动校验，
+      # 多镜像按顺序重试（static.rust-lang.org 云端实测 210MB/s，为主镜像）。
+      # 【注意】dl/ 被 actions/cache 缓存，run #6 遗留的半截文件必须先清掉，
+      # 否则续传可能拼出损坏文件，且 make 见文件存在会跳过下载。
       - name: Pre-download rust sources
         run: |
           set -e
           mkdir -p dl
           RUST_VERSION=1.96.1
           RUST_HASH=77a6ff3003a4ad0cb00697b043c879e3e1a15d945b1a1f63818903bfc3fa8b98
-          echo "=== 预下载 rustc-${RUST_VERSION}-src.tar.xz（走 OpenWrt source 镜像） ==="
-          # download.pl 参数：<target dir> <filename> <hash> <url filename> [<mirror> ...]
-          # 镜像优先级：官方 source 镜像 -> rust-lang 静态站
+          FNAME="rustc-${RUST_VERSION}-src.tar.xz"
+          echo "=== 清理 dl/ 中可能的半成品 ==="
+          rm -f "dl/${FNAME}" "dl/${FNAME}.hash"
+          echo "=== 预下载 ${FNAME}（多镜像 + 断点续传 + sha256 校验） ==="
           ok=0
-          for attempt in 1 2 3; do
-            if ./scripts/download.pl dl "rustc-${RUST_VERSION}-src.tar.xz" "$RUST_HASH" "" \
-                "https://sources.openwrt.org/" "https://static.rust-lang.org/dist/"; then
-              ok=1; break
-            fi
-            echo "下载失败，重试 $attempt"; sleep $((attempt * 15))
+          for attempt in 1 2 3 4 5; do
+            # curl -C - 自动续传；-f 遇到 HTTP 错误返回非零；--speed-time 限速保护
+            curl -f -L -C - --connect-timeout 15 --retry 5 --retry-delay 5 \
+                 --speed-time 120 --speed-limit 1024 \
+                 -o "dl/${FNAME}" \
+                 "https://static.rust-lang.org/dist/${FNAME}" \
+              && curl -f -L -C - --connect-timeout 15 --retry 3 --retry-delay 5 \
+                 -o "dl/${FNAME}" \
+                 "https://sources.openwrt.org/${FNAME}" \
+              && break
+            echo "第 ${attempt} 轮下载未成功，10 秒后重试"
+            rm -f "dl/${FNAME}"
+            sleep 10
           done
-          [ "$ok" = "1" ] || { echo "ERROR: rust 源码预下载失败"; exit 1; }
-          ls -la dl/rustc-${RUST_VERSION}-src.tar.xz
+          [ -f "dl/${FNAME}" ] || { echo "ERROR: rust 源码下载失败"; exit 1; }
+          echo "=== sha256 校验 ==="
+          ACTUAL=$(sha256sum "dl/${FNAME}" | awk '{print $1}')
+          if [ "$ACTUAL" != "$RUST_HASH" ]; then
+            echo "ERROR: 哈希不匹配"
+            echo "  期望: $RUST_HASH"
+            echo "  实际: $ACTUAL"
+            rm -f "dl/${FNAME}"
+            exit 1
+          fi
+          echo "校验通过: $ACTUAL"
+          ls -la "dl/${FNAME}"
 
       - name: Build
         run: |
