@@ -71,12 +71,16 @@ jobs:
       - name: Install feeds
         run: |
           ./scripts/feeds update -a
-          ./scripts/feeds install -a
           # immortalwrt/packages 于 2025-12-23 (commit 3a9f8b5d "rust: remove the Rust toolchain")
-          # 删除了 lang/rust，而 PON 的 Rust 包(airoha-ponctl/pond)依赖旧路径 rust-package.mk。
-          # 旧方案是回退整个 feed 到 54a8cd9fc，但该 commit 距 master HEAD 已 880+ 提交，
-          # 浅克隆 fetch --depth=500 够不到，回退静默失效 → ponctl 编译失败。
-          # 新方案：保持 feed 在最新，仅从 54a8cd9fc 的 tarball 精确补回 lang/rust 目录。
+          # 删除了 lang/rust，而 PON 的 Rust 包(airoha-ponctl/pond)依赖旧路径 rust-package.mk，
+          # 且声明 PKG_BUILD_DEPENDS:=rust/host。
+          # 【关键】补回动作必须在第一次 feeds install 之前完成：
+          # feeds install 扫描 feed 目录树建符号链接，若 rust 目录后补，
+          # package/feeds/packages/rust 链接不会生成 → rust/host 目标不存在 → ponctl 编译失败
+          # （run #4 已验证此坑：rust 目录补回成功但 rust/host 仍报 does not exist）。
+          # 旧方案回退整个 feed 到 54a8cd9fc 不可行：该 commit 距 master HEAD 880+ 提交，
+          # 浅克隆 fetch 够不到，回退静默失效。
+          # 现方案：从 54a8cd9fc 的 tarball 精确补回 lang/rust 目录，再统一 install。
           RUST_SHA=54a8cd9fc5496dc330ee8c080c486e6cb498d229
           echo "=== 补回 rust 工具链目录 (commit ${RUST_SHA:0:9}) ==="
           # 用 codeload 直连下载 commit tarball（github.com/archive 重定向不稳定），带 gzip 校验
@@ -94,8 +98,13 @@ jobs:
           mv "/tmp/packages-${RUST_SHA}/lang/rust" feeds/packages/lang/rust
           echo "=== 校验 rust-package.mk ==="
           test -f feeds/packages/lang/rust/rust-package.mk || { echo "ERROR: rust-package.mk 缺失"; exit 1; }
-          # 重新 install，让 rust 包源生效
+          # 【关键】feeds install 只读 feeds/packages.index 索引（update 时生成，那时 rust 还不存在），
+          # 不会重新扫描目录。补回 rust 后必须用 update -i 重建索引（只扫描不拉仓库），
+          # 否则 rust 永远不进索引 → 符号链接不生成 → rust/host 依赖断裂 → ponctl 编译失败。
+          ./scripts/feeds update -i -a
           ./scripts/feeds install -a
+          echo "=== 校验 rust 包已注册 ==="
+          test -e package/feeds/packages/rust || { echo "ERROR: rust 符号链接未生成"; exit 1; }
           echo "rust 补回完成: $(ls feeds/packages/lang/rust/)"
 
       - name: Configure
