@@ -40,6 +40,48 @@ The authors and contributors are not responsible for device damage, network serv
 | AN7581 | H3C HM2004-DU | `h3c_hm2004-du` | `factory` |
 | AN7583 | Nokia XG-040G-MF | `nokia_xg-040g-mf`, `nokia_xg-040g-mf-ubi` | `bosa`, `ri` |
 
+## Firmware features (HG5382A / AN7581)
+
+This build is based on **ponwrt-fcm** and tuned for the FiberHome HG5382A (AN7581). Config: `configs/hg5382a.config`.
+
+### PON / optical network
+- Airoha AN7581 PON userspace: `airoha-pond` (OMCI/OAM), `ponctl`, LuCI app `luci-app-pon`
+- Configurable SN / LOID / registration_id; supports xgpon / xgspon / epon-10g-1g / epon-10g-10g
+- Stock calibration & identity restore via U-Boot Web or LuCI (PON board data)
+
+### ZTE IPTV (multicast)
+- `luci-app-zte-iptv` — LuCI GUI for IPTV VLAN / port binding
+- `zte-iptv-msd` — multicast-to-unicast proxy (for OTT / mobile viewing)
+- `zte-iptv-omcproxy` — IGMP/MLD proxy (multicast routing across VLANs)
+
+### Parental controls & usage monitoring (fwx suite, from FanchmWrt)
+- App filter, MAC filter / blacklist, per-user & session statistics
+- Traffic statistics,上网记录 (record), resource & feature control
+- LuCI dashboard + dashboard settings
+
+### Proxy / multi-protocol
+- `luci-app-passwall` with Xray, SingBox, Shadowsocks (Rust client/server), Simple Obfs, SmartDNS, V2ray plugins
+- Note: OpenClash feed is enabled but the package is **not** built in; PassWall is the active proxy
+
+### Network & remote access
+- `luci-app-zerotier` — ZeroTier SD-WAN / remote access
+- `luci-app-ddns` — dynamic DNS
+- `luci-app-upnp` — UPnP IGD
+- `luci-app-wol` — Wake-on-LAN
+- `luci-app-autoreboot` — scheduled auto-reboot
+- dnsmasq-full, firewall4 / nftables, hardware NAT offload
+
+### Storage & files
+- USB storage, exfat / ext4 / vfat filesystems, ksmbd (SMB) server
+- `luci-app-rclone` (+ rclone-ng / webui) — cloud storage sync
+
+### Web interface
+- LuCI with Chinese localization; custom web server `luci-app-uhttpd`
+
+### Notes
+- **No WiFi**: the HG5382A has no usable wireless; mt7915/mt7916 drivers are compiled as modules but unused on this device.
+- Default LAN: `192.168.10.1`
+
 ## Build
 
 ```sh
