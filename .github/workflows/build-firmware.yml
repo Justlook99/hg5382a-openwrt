@@ -116,6 +116,39 @@ jobs:
       - name: Download sources
         run: make download -j"$(nproc)"
 
+      # Go 工具链 bootstrap 优化（run #8 Build 4h39m 的元凶是 Go 源码自举）。
+      # 配置已改 CONFIG_GOLANG_BUILD_BOOTSTRAP=n + EXTERNAL_BOOTSTRAP_ROOT=/opt/go-bootstrap，
+      # 这里预下载独立 Go 1.27.5 二进制到该路径当外部 bootstrap。
+      # 【本地已验证】用独立 go 当 GOROOT_BOOTSTRAP 单轮 make.bash 仅 1m37s，
+      # 对比 BUILD_BOOTSTRAP=y 的 5 轮自举链（go1.4→1.17→1.20→1.22→1.27）省掉 5 轮源码编译。
+      # 要求：GOROOT_BOOTSTRAP 必须是独立 Go 树（>=1.24.6，含 bin/go+src+pkg），不能等于被构建的 GOROOT。
+      - name: Pre-install Go bootstrap toolchain
+        run: |
+          set -e
+          GO_VERSION=1.27.5
+          GO_TARBALL="go${GO_VERSION}.linux-amd64.tar.gz"
+          echo "=== 下载预编译 Go ${GO_VERSION} 到 /opt/go-bootstrap（外部 bootstrap，跳过源码自举） ==="
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            # 主源 go.dev，备源 ustc/google.cn（golang-bootstrap Makefile 列的备用镜像）
+            curl -fL --connect-timeout 15 --retry 3 --retry-delay 5 \
+                 -o "/tmp/${GO_TARBALL}" "https://go.dev/dl/${GO_TARBALL}" \
+              || curl -fL --connect-timeout 15 --retry 3 --retry-delay 5 \
+                 -o "/tmp/${GO_TARBALL}" "https://mirrors.ustc.edu.cn/golang/${GO_TARBALL}" \
+              && break
+            echo "第 ${attempt} 轮下载未成功，10 秒后重试"
+            rm -f "/tmp/${GO_TARBALL}"
+            sleep 10
+          done
+          [ -f "/tmp/${GO_TARBALL}" ] || { echo "ERROR: Go bootstrap 下载失败"; exit 1; }
+          sudo mkdir -p /opt/go-bootstrap
+          sudo tar -C /opt/go-bootstrap --strip-components=1 -xzf "/tmp/${GO_TARBALL}"
+          echo "=== 校验外部 bootstrap Go ==="
+          /opt/go-bootstrap/bin/go version
+          test -x /opt/go-bootstrap/bin/go || { echo "ERROR: go 二进制缺失"; exit 1; }
+          test -d /opt/go-bootstrap/src || { echo "ERROR: src 目录缺失"; exit 1; }
+          echo "外部 Go bootstrap 就绪: /opt/go-bootstrap"
+
       # rust host 工具链是 ponctl/pon-daemons 的构建依赖，但 rust 源码包（rustc-1.96.1-src.tar.xz，230MB）
       # 下载在云上有两个坑，预下载步骤必须同时解决：
       # 1) run #5：host 包源码下载在 host-compile 内部触发，make download 不覆盖；
