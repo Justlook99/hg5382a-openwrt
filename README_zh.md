@@ -36,6 +36,48 @@ PonWrt 是一个用于研究和开发的开源光猫固件项目。
 | AN7581 | ZNXT ZN515XG-D | `znxt_zn515xg-d` | `reservearea` |
 | AN7583 | Nokia XG-040G-MF | `nokia_xg-040g-mf`、`nokia_xg-040g-mf-ubi` | `bosa`、`ri` |
 
+## 固件功能（HG5382A / AN7581）
+
+本固件基于 **ponwrt-fcm**，针对烽火 HG5382A（AN7581）定制。配置文件：`configs/hg5382a.config`。
+
+### PON / 光网络
+- Airoha AN7581 PON 用户态：`airoha-pond`（OMCI/OAM）、`ponctl`、LuCI 应用 `luci-app-pon`
+- 可配置 SN / LOID / registration_id；支持 xgpon / xgspon / epon-10g-1g / epon-10g-10g
+- 通过 U-Boot Web 或 LuCI（PON board data）恢复原机校准与身份信息
+
+### 中兴 IPTV（组播）
+- `luci-app-zte-iptv` — IPTV VLAN / 端口绑定的 LuCI 图形界面
+- `zte-iptv-msd` — 组播转单播代理（供 OTT / 手机端观看）
+- `zte-iptv-omcproxy` — IGMP/MLD 代理（跨 VLAN 组播路由）
+
+### 家长控制与上网行为管理（fwx 套件，源自 FanchmWrt）
+- 应用过滤、MAC 过滤 / 黑名单、按用户与会话统计
+- 流量统计、上网记录、资源与功能管控
+- LuCI 仪表盘 + 仪表盘设置
+
+### 代理 / 多协议
+- `luci-app-passwall`，内置 Xray、SingBox、Shadowsocks（Rust 客户端/服务端）、Simple Obfs、SmartDNS、V2ray 插件
+- 说明：OpenClash feed 已启用但**未**编译进固件，当前生效的代理是 PassWall
+
+### 网络与远程访问
+- `luci-app-zerotier` — ZeroTier SD-WAN / 远程访问
+- `luci-app-ddns` — 动态域名解析
+- `luci-app-upnp` — UPnP IGD
+- `luci-app-wol` — 网络唤醒（Wake-on-LAN）
+- `luci-app-autoreboot` — 定时自动重启
+- dnsmasq-full、firewall4 / nftables、硬件 NAT 加速
+
+### 存储与文件
+- USB 存储、exfat / ext4 / vfat 文件系统、ksmbd（SMB）服务
+- `luci-app-rclone`（+ rclone-ng / webui）— 网盘同步
+
+### Web 界面
+- LuCI 带中文语言包；自定义 Web 服务 `luci-app-uhttpd`
+
+### 说明
+- **无 WiFi**：HG5382A 无可用无线，mt7915/mt7916 驱动以模块形式编译但本设备不使用。
+- 默认 LAN 地址：`192.168.10.1`
+
 ## 编译
 
 ```sh
