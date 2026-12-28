@@ -106,15 +106,57 @@ jobs:
           echo "=== 校验 rust 包已注册 ==="
           test -e package/feeds/packages/rust || { echo "ERROR: rust 符号链接未生成"; exit 1; }
           echo "rust 补回完成: $(ls feeds/packages/lang/rust/)"
+          # 补回 cargo-vendor 下载协议支持：本仓库基线的 include/download.mk 无 vendor_generate
+          # （cargo-vendor-github 等协议会报 "No download method available"），从上游 master
+          # 下载 download.mk 覆盖（含 DownloadMethod/cargo-vendor-* 与 vendor_generate 定义）。
+          # 注意：仅覆盖 include/download.mk，不动其他文件；feeds/packages 的包 Makefile 仍用本仓库基线。
+          echo "=== 补回 download.mk cargo-vendor 协议支持 ==="
+          curl -sfL -o include/download.mk "https://raw.githubusercontent.com/immortalwrt/openwrt/master/include/download.mk" \
+            || { echo "ERROR: download.mk 下载失败"; exit 1; }
+          grep -q "cargo-vendor-github" include/download.mk \
+            || { echo "ERROR: download.mk 缺 cargo-vendor-github 定义"; exit 1; }
 
       - name: Configure
         run: |
           # 使用固化的 HG5382A 定制配置（含去无线、OpenClash、ZeroTier、qosd、fwx 等）
           cp configs/hg5382a.config .config
           make defconfig
+          # 旧式包（shadowsocks-rust/smartdns 等）引用 include/rust-package.mk / rust-values.mk，
+          # 但这两个文件实际在 feeds/packages/lang/rust/ 下，本仓库基线 include/ 目录没有。
+          # 软链接统一修复（本地已验证）；checkout 后软链接可能未生效，这里兜底检查。
+          for f in rust-package.mk rust-values.mk; do
+            if [ ! -e "include/$f" ]; then
+              ln -sf "../feeds/packages/lang/rust/$f" "include/$f"
+              echo "补建软链接 include/$f"
+            fi
+          done
+          test -e include/rust-package.mk || { echo "ERROR: include/rust-package.mk 不可用"; exit 1; }
 
+      # 下载所有源码包。shadowsocks-rust 等用 cargo-vendor-github 协议，依赖上游 download.mk 的
+      # vendor_generate（已在 Install feeds 步骤补回）+ scripts/gen-cargo-vendor-tarball.sh。
+      # 两个关键依赖必须在 make download 前就绪：
+      # 1) staging_dir/host/bin/mkhash —— vendor 脚本 tools_prepare 硬性要求。make download 目标
+      #    只自动编 flock/zstd（toplevel.mk），不含 mkhash；mkhash 又依赖 host gcc（toolchain 未编）。
+      #    解法：用 runner 自带 gcc 直接编 scripts/mkhash.c（仅需 tools/include 头文件），绕开 toolchain。
+      # 2) RUST_CARGO_URL/RUST_CARGO_HASH —— vendor 脚本 cargo_prepare 在 staging 无 cargo 时，
+      #    用 download.pl 下载独立 cargo 工具需要这两个变量（rust feed 不定义它们）。
+      # 哈希说明：vendor tarball 哈希随 cargo 版本变化，上游 Makefile 的 PKG_HASH 与本地环境生成的
+      # 可能不同，但 download.mk 的 check_hash 走 check_warn（仅 WARNING 不中断），不影响编译。
       - name: Download sources
-        run: make download -j"$(nproc)"
+        env:
+          RUST_CARGO_URL: https://static.rust-lang.org/dist/cargo-1.96.1-x86_64-unknown-linux-gnu.tar.gz
+          RUST_CARGO_HASH: c656b46ffd1beec8c5396fa6bc275e552ebf22ccf12f1a14e6eefe2688ec977c
+        run: |
+          set -e
+          echo "=== 预编 mkhash 到 staging_dir/host/bin（vendor 脚本依赖）==="
+          mkdir -p staging_dir/host/bin
+          if [ ! -x staging_dir/host/bin/mkhash ]; then
+            gcc -O2 -I"$PWD/tools/include" -o staging_dir/host/bin/mkhash scripts/mkhash.c
+            echo "mkhash 编译完成: $(staging_dir/host/bin/mkhash sha256 scripts/mkhash.c | head -c 16)..."
+          fi
+          test -x staging_dir/host/bin/mkhash || { echo "ERROR: mkhash 编译失败"; exit 1; }
+          echo "=== make download ==="
+          make download -j"$(nproc)"
 
       # Go 工具链 bootstrap 优化（run #8 Build 4h39m 的元凶是 Go 源码自举）。
       # 配置已改 CONFIG_GOLANG_BUILD_BOOTSTRAP=n + EXTERNAL_BOOTSTRAP_ROOT=/opt/go-bootstrap，
