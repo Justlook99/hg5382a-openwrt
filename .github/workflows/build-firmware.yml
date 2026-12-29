@@ -123,14 +123,16 @@ jobs:
           make defconfig
           # 旧式包（shadowsocks-rust/smartdns 等）引用 include/rust-package.mk / rust-values.mk，
           # 但这两个文件实际在 feeds/packages/lang/rust/ 下，本仓库基线 include/ 目录没有。
-          # 软链接统一修复（本地已验证）；checkout 后软链接可能未生效，这里兜底检查。
+          # 【run #12 教训】git 跟踪的软链接 checkout 后可能变成普通文本文件（内容=路径字符串），
+          # 导致 `[ ! -e ]` 判断为存在而跳过修复。必须无条件覆盖：先删再建。
           for f in rust-package.mk rust-values.mk; do
-            if [ ! -e "include/$f" ]; then
-              ln -sf "../feeds/packages/lang/rust/$f" "include/$f"
-              echo "补建软链接 include/$f"
-            fi
+            rm -f "include/$f"
+            ln -sf "../feeds/packages/lang/rust/$f" "include/$f"
+            echo "重建软链接 include/$f -> $(readlink include/$f)"
           done
-          test -e include/rust-package.mk || { echo "ERROR: include/rust-package.mk 不可用"; exit 1; }
+          # 验证软链接可解析（cat 能读出内容）
+          cat include/rust-package.mk > /dev/null 2>&1 || { echo "ERROR: include/rust-package.mk 不可读"; exit 1; }
+          cat include/rust-values.mk > /dev/null 2>&1 || { echo "ERROR: include/rust-values.mk 不可读"; exit 1; }
 
       # 下载所有源码包。shadowsocks-rust 等用 cargo-vendor-github 协议，依赖上游 download.mk 的
       # vendor_generate（已在 Install feeds 步骤补回）+ scripts/gen-cargo-vendor-tarball.sh。
@@ -266,10 +268,14 @@ jobs:
           while read -r pkg; do
             [ -z "$pkg" ] && continue
             echo "---- $pkg ----" >> /tmp/diag/detail.log
+            # 【run #12 教训】日志里失败包路径形如 "package/feeds/packages/shadowsocks-rust"，
+            # 但 make 目标不需要 "package/" 前缀（feeds 包在 package/feeds/ 下，make 目标直接用相对路径）。
+            # 去掉开头的 "package/" 避免双重前缀 "package/package/feeds/..."。
+            target="${pkg#package/}"
             # host 包重编目标需带 /host/compile，普通包是 /compile
-            case "$pkg" in
-              */rust) make package/$pkg/host/compile V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
-              *)      make package/$pkg/compile  V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
+            case "$target" in
+              */rust) make "$target/host/compile" V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
+              *)      make "$target/compile"  V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
             esac
           done < /tmp/diag/failed-packages.txt
           ls -la /tmp/diag/
