@@ -157,6 +157,13 @@ jobs:
             echo "mkhash 编译完成: $(staging_dir/host/bin/mkhash sha256 scripts/mkhash.c | head -c 16)..."
           fi
           test -x staging_dir/host/bin/mkhash || { echo "ERROR: mkhash 编译失败"; exit 1; }
+          # 【run #13 根因】env: 设置的环境变量在 make 递归调用链中不会自动成为子 make 的
+          # 变量（download.mk 的 vendor_generate 用 $(RUST_CARGO_URL) 做 make 变量展开，
+          # 子 make 里为空 -> vendor 脚本收到空值 -> die "No cargo ..."）。
+          # 必须显式 export，make 才会把环境变量导入为 make 变量并传递给递归子 make。
+          export RUST_CARGO_URL RUST_CARGO_HASH
+          echo "RUST_CARGO_URL=$RUST_CARGO_URL"
+          echo "RUST_CARGO_HASH=$RUST_CARGO_HASH"
           echo "=== make download ==="
           make download -j"$(nproc)"
 
