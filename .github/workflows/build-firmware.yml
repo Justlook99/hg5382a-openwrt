@@ -272,6 +272,9 @@ jobs:
           echo "=== 提取到的失败包名 ==="
           cat /tmp/diag/failed-packages.txt
           echo "=== 逐个重编失败包(-j1 V=s 抓详细报错) ==="
+          # 【run #14 教训】并行 make 的输出会把具体报错冲掉，且失败可能发生在 download
+          # 阶段（如 vendor tarball 生成失败）。若只重编 compile，包会因缺源码/产物直接
+          # 失败，抓不到真实报错。因此先重跑 download（-j1 V=s 串行抓详细输出），再 compile。
           while read -r pkg; do
             [ -z "$pkg" ] && continue
             echo "---- $pkg ----" >> /tmp/diag/detail.log
@@ -281,8 +284,12 @@ jobs:
             target="${pkg#package/}"
             # host 包重编目标需带 /host/compile，普通包是 /compile
             case "$target" in
-              */rust) make "$target/host/compile" V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
-              *)      make "$target/compile"  V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
+              */rust)
+                make "$target/host/compile" V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
+              *)
+                # 先重跑 download 抓下载/vendor 阶段的真实报错（-j1 串行，输出不被并行冲掉）
+                make "$target/download" V=s -j1 >> /tmp/diag/detail.log 2>&1 || true
+                make "$target/compile"  V=s -j1 >> /tmp/diag/detail.log 2>&1 ;;
             esac
           done < /tmp/diag/failed-packages.txt
           ls -la /tmp/diag/
