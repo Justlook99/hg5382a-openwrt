@@ -56,8 +56,11 @@ PonWrt 是一个用于研究和开发的开源光猫固件项目。
 - LuCI 仪表盘 + 仪表盘设置
 
 ### 代理 / 多协议
-- `luci-app-passwall`，内置 Xray、SingBox、Shadowsocks（Rust 客户端/服务端）、Simple Obfs、SmartDNS、V2ray 插件
-- 说明：OpenClash feed 已启用但**未**编译进固件，当前生效的代理是 PassWall
+- `luci-app-passwall`，内置 Xray、SingBox、Shadowsocks（由 SingBox / Xray 原生支持）、Simple Obfs、SmartDNS、V2ray 插件
+- 说明：OpenClash feed 已启用但**未**编译进固件，当前生效的代理是 PassWall；`shadowsocks-rust` 组件已关闭（云端构建环境无 cargo/rustc 工具链），Shadowsocks 功能由已启用的 `sing-box` 与 `xray-core` 承接
+
+### 自动构建
+- GitHub Actions 每月 1 日、16 日 12:00（北京时间，UTC 04:00）自动抓取上游 feeds、全量编译并发布 Release；也可在 Actions 页面手动触发，或推送代码到 main 自动触发
 
 ### 网络与远程访问
 - `luci-app-zerotier` — ZeroTier SD-WAN / 远程访问
