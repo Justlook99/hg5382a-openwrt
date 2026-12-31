@@ -56,12 +56,15 @@ This build is based on **ponwrt-fcm** and tuned for the FiberHome HG5382A (AN758
 
 ### Parental controls & usage monitoring (fwx suite, from FanchmWrt)
 - App filter, MAC filter / blacklist, per-user & session statistics
-- Traffic statistics,上网记录 (record), resource & feature control
+- Traffic statistics, internet access logging, resource & feature control
 - LuCI dashboard + dashboard settings
 
 ### Proxy / multi-protocol
-- `luci-app-passwall` with Xray, SingBox, Shadowsocks (Rust client/server), Simple Obfs, SmartDNS, V2ray plugins
-- Note: OpenClash feed is enabled but the package is **not** built in; PassWall is the active proxy
+- `luci-app-passwall` with Xray, SingBox, Shadowsocks (natively supported by SingBox / Xray), Simple Obfs, SmartDNS, V2ray plugins
+- Note: OpenClash feed is enabled but the package is **not** built in; PassWall is the active proxy. `shadowsocks-rust` components are disabled (the cloud build environment has no cargo/rustc toolchain); Shadowsocks is handled by the enabled `sing-box` and `xray-core`
+
+### Automated builds
+- GitHub Actions automatically updates upstream feeds, performs a full build and publishes a Release on the 1st and 16th of each month at 12:00 Beijing time (04:00 UTC). Manual dispatch and pushes to `main` also trigger a build
 
 ### Network & remote access
 - `luci-app-zerotier` — ZeroTier SD-WAN / remote access
