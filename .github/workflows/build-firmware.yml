@@ -1,10 +1,15 @@
 name: Build HG5382A Firmware
 
 # 触发方式：
-#   1. 推送到 main 分支自动触发（push）—— 改任何定制代码/配置推上去即自动云编译
-#   2. GitHub 网页手动触发（workflow_dispatch）
-#   3. NAS git 钩子通过 repository_dispatch 触发（event_type: build-firmware，备用）
+#   1. 定时自动触发（schedule）—— 每月 1 日、16 日 12:00 北京时间（UTC 04:00）
+#      自动 ./scripts/feeds update -a 抓上游并全量编译、发布 Release
+#   2. 推送到 main 分支自动触发（push）—— 改任何定制代码/配置推上去即自动云编译
+#   3. GitHub 网页手动触发（workflow_dispatch）
+#   4. NAS git 钩子通过 repository_dispatch 触发（event_type: build-firmware，备用）
 on:
+  schedule:
+    # GitHub Actions cron 使用 UTC；04:00 UTC = 北京时间 12:00
+    - cron: '0 4 1,16 * *'
   push:
     branches: [main]
     paths:
@@ -118,7 +123,7 @@ jobs:
 
       - name: Configure
         run: |
-          # 使用固化的 HG5382A 定制配置（含去无线、OpenClash、ZeroTier、qosd、fwx 等）
+          # 使用固化的 HG5382A 定制配置（含去无线、PON、中兴 IPTV、PassWall、ZeroTier、fwx 等）
           cp configs/hg5382a.config .config
           make defconfig
           # 旧式包（shadowsocks-rust/smartdns 等）引用 include/rust-package.mk / rust-values.mk，
@@ -165,7 +170,20 @@ jobs:
           echo "RUST_CARGO_URL=$RUST_CARGO_URL"
           echo "RUST_CARGO_HASH=$RUST_CARGO_HASH"
           echo "=== make download ==="
+          # 【run #15 教训】顶层 Makefile 的 cmd() 把子 make 的 stdout/stderr 全重定向到
+          # /dev/null，并行 download 失败时只留 "ERROR: package/... failed to build"。
+          # 若 shadowsocks-rust vendor 产物缺失，串行 V=s -j1 重试（此时 flock/zstd 已由
+          # make download 编好）：既能救回竞态导致的失败，也能把真实报错完整留在主日志。
+          set +e
           make download -j"$(nproc)"
+          DL_RC=$?
+          set -e
+          if [ ! -f dl/shadowsocks-rust-1.24.0-vendor.tar.zst ]; then
+            echo "=== shadowsocks-rust vendor 缺失，串行 V=s -j1 重试抓真实报错 ==="
+            make package/feeds/packages/shadowsocks-rust/download V=s -j1 || { echo "ERROR: 串行重试 shadowsocks-rust download 失败"; exit 1; }
+            DL_RC=0
+          fi
+          exit "$DL_RC"
 
       # Go 工具链 bootstrap 优化（run #8 Build 4h39m 的元凶是 Go 源码自举）。
       # 配置已改 CONFIG_GOLANG_BUILD_BOOTSTRAP=n + EXTERNAL_BOOTSTRAP_ROOT=/opt/go-bootstrap，
@@ -272,16 +290,21 @@ jobs:
           echo "=== 提取到的失败包名 ==="
           cat /tmp/diag/failed-packages.txt
           echo "=== 逐个重编失败包(-j1 V=s 抓详细报错) ==="
+          # 【run #15 教训】诊断步骤是独立 step，没有 Download sources 的 env:，
+          # 必须显式 export 才能让 vendor 脚本拿到 cargo 下载地址。
+          export RUST_CARGO_URL="${RUST_CARGO_URL:-https://static.rust-lang.org/dist/cargo-1.96.1-x86_64-unknown-linux-gnu.tar.gz}"
+          export RUST_CARGO_HASH="${RUST_CARGO_HASH:-c656b46ffd1beec8c5396fa6bc275e552ebf22ccf12f1a14e6eefe2688ec977c}"
           # 【run #14 教训】并行 make 的输出会把具体报错冲掉，且失败可能发生在 download
           # 阶段（如 vendor tarball 生成失败）。若只重编 compile，包会因缺源码/产物直接
           # 失败，抓不到真实报错。因此先重跑 download（-j1 V=s 串行抓详细输出），再 compile。
           while read -r pkg; do
             [ -z "$pkg" ] && continue
             echo "---- $pkg ----" >> /tmp/diag/detail.log
-            # 【run #12 教训】日志里失败包路径形如 "package/feeds/packages/shadowsocks-rust"，
-            # 但 make 目标不需要 "package/" 前缀（feeds 包在 package/feeds/ 下，make 目标直接用相对路径）。
-            # 去掉开头的 "package/" 避免双重前缀 "package/package/feeds/..."。
-            target="${pkg#package/}"
+            # 【run #15 修正】日志里失败包路径 "package/feeds/packages/shadowsocks-rust"
+            # 必须保留 "package/" 前缀！顶层 Makefile 的 package/% 规则只匹配带前缀的路径；
+            # 去掉前缀后目标 "feeds/packages/.../download" 不存在，make 秒退 No rule to make target，
+            # 这是 run #12~#15 诊断始终抓不到真实报错的根本原因。
+            target="$pkg"
             # host 包重编目标需带 /host/compile，普通包是 /compile
             case "$target" in
               */rust)
